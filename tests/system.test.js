@@ -493,6 +493,9 @@ test("member invitations, role controls, and player-only screens are wired", () 
   assert.match(html, /id="player-game-list"/);
   assert.match(html, /id="player-registered-games"/);
   assert.match(html, /id="player-financial-summary"/);
+  assert.match(html, /id="registration-dialog"/);
+  assert.match(html, /value="at-game"/);
+  assert.match(html, /value="pay-later"/);
   assert.match(app, /const availableGames = \(access\.games \|\| \[\]\)\.filter\(\(game\) => !registrations\.has\(game\.id\)\)/);
   assert.match(app, /let playerView = "calendar"/);
   assert.match(app, /access\.registrations \|\| \[\]\)\.forEach\(\(game\) => appendPlayerGame\(registered, game, true\)/);
@@ -502,6 +505,9 @@ test("member invitations, role controls, and player-only screens are wired", () 
   assert.match(app, /firebaseStore\.acceptInvitation\(user, invitation\.ownerUid, invitation\.id\)/);
   assert.match(app, /firebaseStore\.createInvitation\(currentUser/);
   assert.match(app, /firebaseStore\.setRegistration\(currentUser/);
+  assert.match(app, /Reject for overdue balance/);
+  assert.match(store, /status: "rejected"/);
+  assert.match(rules, /request\.resource\.data\.status == 'rejected'/);
   assert.match(store, /Only group admins can change group data/);
   assert.match(store, /Only players can register for games/);
 });

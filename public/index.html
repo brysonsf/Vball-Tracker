@@ -663,6 +663,21 @@
       </form>
     </dialog>
 
+    <dialog id="registration-dialog" class="modal">
+      <form id="registration-form">
+        <div class="modal-heading"><div><p class="eyebrow">GAME REGISTRATION</p><h2>Choose when to pay</h2></div><button type="button" class="close-button" data-close aria-label="Close">×</button></div>
+        <p class="payment-context" id="registration-payment-context"></p>
+        <fieldset class="registration-payment-options">
+          <legend class="field-label">Payment option</legend>
+          <label><input type="radio" name="paymentPlan" value="at-game" required checked /><span><strong>Pay at the game</strong><small>Pay your organizer in person; they’ll record it.</small></span></label>
+          <label><input type="radio" name="paymentPlan" value="pay-later" /><span><strong>Book now, pay later</strong><small>Your fee is due by the game date.</small></span></label>
+        </fieldset>
+        <p class="payment-context">Online checkout is not connected yet. Your organizer records payments in the meantime.</p>
+        <p class="form-error" id="registration-error" role="alert" hidden></p>
+        <div class="modal-actions"><button type="button" class="button button-secondary" data-close>Cancel</button><button type="submit" class="button button-primary">Confirm registration</button></div>
+      </form>
+    </dialog>
+
     <dialog id="admin-overview-dialog" class="modal">
       <form id="admin-overview-form">
         <div class="modal-heading"><div><p class="eyebrow">ADMIN OVERVIEW</p><h2>Preview a group</h2></div><button type="button" class="close-button" data-close aria-label="Close">×</button></div>

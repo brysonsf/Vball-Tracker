@@ -54,7 +54,17 @@
       return {
         id: game.id,
         date: game.date,
+        feeCents: game.rateCents,
         teams: (game.teams || []).map((team) => ({ name: team.name }))
+      };
+    }
+
+    function playerRegistration(registration) {
+      return {
+        ...registration.schedule,
+        paymentPlan: registration.paymentPlan || "pay-later",
+        registrationStatus: registration.status || "registered",
+        rejectionReason: registration.rejectionReason || ""
       };
     }
 
@@ -138,7 +148,7 @@
           secondaryPosition: view.secondaryPosition || null,
           financialOverview: view.financialOverview || null,
           games: view.games || [],
-          registrations: registrationSnapshot.docs.map((document) => document.data().schedule),
+          registrations: registrationSnapshot.docs.map((document) => playerRegistration(document.data())),
           platformAdmin
         }
       };
@@ -300,7 +310,7 @@
       storage.removeItem(storageKey);
     }
 
-    async function save(user, state) {
+    async function save(user, state, rejectedRegistration = null) {
       const member = await memberFor(user);
       if (!member || !["owner", "coadmin"].includes(member.role)) {
         throw new Error("Only group admins can change group data.");
@@ -321,6 +331,21 @@
       ]);
       const stateWithPlayerPositions = applyPlayerPositionPreferences(state, playerMembers, viewSnapshots);
       core.validateState(stateWithPlayerPositions);
+      if (rejectedRegistration) {
+        const rejectedGame = stateWithPlayerPositions.games.find((game) =>
+          game.id === rejectedRegistration.gameId);
+        const playerMemberIndex = playerMembers.findIndex((document) =>
+          document.id === rejectedRegistration.playerUid);
+        const playerMember = playerMembers[playerMemberIndex];
+        const registration = registrationSnapshots[playerMemberIndex]?.docs.find((document) =>
+          document.data().gameId === rejectedRegistration.gameId);
+        if (!rejectedGame || !playerMember || !registration || registration.data().status === "rejected" ||
+          rejectedGame.playerIds.includes(playerMember.data().playerId) ||
+          rejectedGame.registeredPlayerIds?.includes(playerMember.data().playerId) ||
+          rejectedGame.teams?.some((team) => team.playerIds.includes(playerMember.data().playerId))) {
+          throw new Error("Remove the player from the game lineup before rejecting the registration.");
+        }
+      }
       const batch = database.batch();
       batch.set(trackerDocument(member.ownerUid), {
         state: stateWithPlayerPositions,
@@ -352,10 +377,26 @@
           const gameId = registration.data().gameId;
           const currentGame = stateWithPlayerPositions.games.find((game) => game.id === gameId);
           const previousGame = previousGames.find((game) => game.id === gameId);
+          const isRejectedRegistration = rejectedRegistration &&
+            rejectedRegistration.playerUid === document.id &&
+            rejectedRegistration.gameId === gameId;
+          if (isRejectedRegistration) {
+            if (registration.data().status === "rejected") {
+              throw new Error("This registration has already been rejected.");
+            }
+            batch.set(registration.ref, {
+              ...registration.data(),
+              status: "rejected",
+              rejectionReason: "Overdue balance",
+              rejectedAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            return;
+          }
           const removedFromLineup = previousGame?.playerIds.includes(playerId) &&
             !currentGame?.playerIds.includes(playerId) &&
             !currentGame?.registeredPlayerIds?.includes(playerId);
-          if (!currentGame || !stateWithPlayerPositions.players.some((player) => player.id === playerId) || removedFromLineup) {
+          if (!currentGame || !stateWithPlayerPositions.players.some((player) => player.id === playerId) ||
+            (removedFromLineup && registration.data().status !== "rejected")) {
             batch.delete(registration.ref);
           } else {
             batch.set(registration.ref, {
@@ -373,6 +414,8 @@
             batch.set(registrationsCollection(member.ownerUid, document.id).doc(game.id), {
               gameId: game.id,
               schedule,
+              paymentPlan: "pay-later",
+              status: "registered",
               registeredAt: firebase.firestore.FieldValue.serverTimestamp()
             });
           }
@@ -420,7 +463,7 @@
             notifyPlayer();
           }, onError);
           stopRegistrations = registrationsCollection(context.ownerUid, user.uid).onSnapshot((snapshot) => {
-            latestRegistrations = snapshot.docs.map((document) => document.data().schedule);
+            latestRegistrations = snapshot.docs.map((document) => playerRegistration(document.data()));
             registrationsReady = true;
             notifyPlayer();
           }, onError);
@@ -544,6 +587,8 @@
             transaction.set(registrationsCollection(ownerUid, user.uid).doc(gameId), {
               gameId,
               schedule,
+              paymentPlan: "pay-later",
+              status: "registered",
               registeredAt: firebase.firestore.FieldValue.serverTimestamp()
             });
           });
@@ -633,7 +678,7 @@
       await batch.commit();
     }
 
-    async function setRegistration(user, gameId, shouldRegister) {
+    async function setRegistration(user, gameId, shouldRegister, paymentPlan = "pay-later") {
       const member = await memberFor(user);
       if (!member || member.role !== "player") throw new Error("Only players can register for games.");
       const viewSnapshot = await playerViewDocument(member.ownerUid, user.uid).get();
@@ -643,9 +688,14 @@
       const registration = registrationsCollection(member.ownerUid, user.uid).doc(gameId);
       if (shouldRegister) {
         if (!schedule) throw new Error("This game is not currently open for registration.");
+        if (!["at-game", "pay-later"].includes(paymentPlan)) {
+          throw new Error("Choose a supported payment option.");
+        }
         await registration.set({
           gameId,
           schedule,
+          paymentPlan,
+          status: "registered",
           registeredAt: firebase.firestore.FieldValue.serverTimestamp()
         });
       } else {

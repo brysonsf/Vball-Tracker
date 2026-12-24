@@ -77,6 +77,7 @@
   let gameEditorAddPlayerTeam = null;
   let gameEditorRegistrations = null;
   let gameEditorRegisterPlayer = false;
+  let pendingRegistrationGameId = null;
   let tournamentPlayerIntent = null;
   let playerCalendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   let playerView = "calendar";
@@ -366,7 +367,7 @@
     }
   }
 
-  async function saveState(nextState) {
+  async function saveState(nextState, rejectedRegistration = null) {
     try {
       if (!currentUser || !firebaseStore) throw new Error("Sign in before saving group data.");
       if (isAdminPreview) {
@@ -375,7 +376,8 @@
         setSyncStatus("Preview only");
         return true;
       }
-      await firebaseStore.save(currentUser, nextState);
+      if (rejectedRegistration) await firebaseStore.save(currentUser, nextState, rejectedRegistration);
+      else await firebaseStore.save(currentUser, nextState);
       setSyncStatus("Synced");
       return true;
     } catch (error) {
@@ -410,14 +412,42 @@
     const teams = document.createElement("span");
     teams.textContent = playerGameLabel(game);
     details.append(date, teams);
-    const action = document.createElement("button");
-    action.type = "button";
-    action.className = isRegistered ? "button button-secondary" : "button button-primary";
-    action.dataset.playerGameId = game.id;
-    action.dataset.playerRegistration = isRegistered ? "remove" : "add";
-    action.textContent = isRegistered ? "Unregister" : "Register";
-    card.append(details, action);
+    if (Number.isInteger(game.feeCents)) {
+      const fee = document.createElement("span");
+      fee.textContent = game.feeCents > 0 ? `Fee: ${money(game.feeCents / 100)}` : "No game fee";
+      details.append(fee);
+    }
+    if (isRegistered && game.registrationStatus === "rejected") {
+      const status = document.createElement("span");
+      status.className = "registration-rejected-status";
+      status.textContent = "Registration declined because of an overdue balance.";
+      card.append(details, status);
+    } else {
+      if (isRegistered) {
+        const paymentPlan = document.createElement("span");
+        paymentPlan.textContent = game.paymentPlan === "at-game"
+          ? "Pay at the game (organizer records payment)"
+          : "Booked now; pay by game date";
+        details.append(paymentPlan);
+      }
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = isRegistered ? "button button-secondary" : "button button-primary";
+      action.dataset.playerGameId = game.id;
+      action.dataset.playerRegistration = isRegistered ? "remove" : "add";
+      action.textContent = isRegistered ? "Unregister" : "Register";
+      card.append(details, action);
+    }
     container.append(card);
+  }
+
+  function openRegistrationDialog(game) {
+    pendingRegistrationGameId = game.id;
+    $("#registration-payment-context").textContent =
+      `Game on ${dateLabel(game.date)} · ${game.feeCents > 0 ? money(game.feeCents / 100) : "no game fee"}.`;
+    $("#registration-error").hidden = true;
+    $("#registration-form").reset();
+    $("#registration-dialog").showModal();
   }
 
   function renderPlayerGames() {
@@ -1799,7 +1829,12 @@
     const players = document.createElement("div");
     players.className = "game-registered-players";
     const heading = document.createElement("strong");
-    heading.textContent = `Registered players (${registrations.length})`;
+    const activeRegistrationCount = registrations.filter((registration) =>
+      registration.status !== "rejected").length;
+    const rejectedRegistrationCount = registrations.length - activeRegistrationCount;
+    heading.textContent = rejectedRegistrationCount
+      ? `Registered players (${activeRegistrationCount}) · declined (${rejectedRegistrationCount})`
+      : `Registered players (${activeRegistrationCount})`;
     const orderedRegistrations = [
       ...registrations.filter((registration) => !assigned.has(registration.playerId)),
       ...registrations.filter((registration) => assigned.has(registration.playerId))
@@ -1809,15 +1844,33 @@
       const card = document.createElement("div");
       card.className = "game-registered-player";
       card.dataset.registeredPlayer = registration.playerId;
-      card.draggable = Boolean(player);
+      card.draggable = Boolean(player) && registration.status !== "rejected";
       const name = document.createElement("span");
       name.textContent = player?.name || registration.email || "Registered player";
       card.append(name);
-      if (assigned.has(registration.playerId)) {
+      if (registration.status === "rejected") {
+        const status = document.createElement("small");
+        status.textContent = "Registration declined";
+        card.append(status);
+      } else if (player) {
+        const overdueCents = overdueBalanceCents(player.id);
+        const paymentPlan = document.createElement("small");
+        paymentPlan.textContent = registration.paymentPlan === "at-game"
+          ? "Pay at the game"
+          : "Pay later";
+        card.append(paymentPlan);
+        if (overdueCents > 0) {
+          const overdue = document.createElement("small");
+          overdue.className = "overdue-payment-label";
+          overdue.textContent = `Overdue ${money(overdueCents / 100)}`;
+          card.append(overdue);
+        }
+      }
+      if (registration.status !== "rejected" && assigned.has(registration.playerId)) {
         const status = document.createElement("small");
         status.textContent = `Assigned to Team ${assigned.get(registration.playerId) + 1}`;
         card.append(status);
-      } else if (player && !registration.rosterAssignment) {
+      } else if (registration.status !== "rejected" && player && !registration.rosterAssignment) {
         teamAssignments.forEach((_, teamIndex) => {
           const add = document.createElement("button");
           add.type = "button";
@@ -1827,10 +1880,20 @@
           add.textContent = `Add to Team ${teamIndex + 1}`;
           card.append(add);
         });
-      } else if (!player) {
+      } else if (registration.status !== "rejected" && !player) {
         const status = document.createElement("small");
         status.textContent = "Player is no longer on the roster";
         card.append(status);
+      }
+      if (registration.status !== "rejected" && registration.uid && player &&
+        overdueBalanceCents(player.id) > 0 && !isAdminPreview) {
+        const reject = document.createElement("button");
+        reject.type = "button";
+        reject.className = "text-button reject-overdue-registration";
+        reject.dataset.rejectOverdueRegistration = registration.playerId;
+        reject.dataset.registrationUid = registration.uid;
+        reject.textContent = "Reject for overdue balance";
+        card.append(reject);
       }
       players.append(card);
     });
@@ -1840,6 +1903,14 @@
       players.append(empty);
     }
     summary.append(heading, hint, registerButton, existingPlayerPicker, players);
+  }
+
+  function overdueBalanceCents(playerId) {
+    const gameBalanceCents = Math.max(0, Core.getPlayerStats(state, playerId).gameBalanceCents);
+    const overdueInvoiceBalanceCents = state.invoices
+      .filter((invoice) => invoice.playerId === playerId && invoice.dueDate < today())
+      .reduce((sum, invoice) => sum + Math.max(0, Core.getInvoiceStats(state, invoice.id).balanceCents), 0);
+    return gameBalanceCents + overdueInvoiceBalanceCents;
   }
 
   function isGameRegistrationOpen() {
@@ -1877,6 +1948,46 @@
       renderGameTeams(assignments, updatedGame);
     }
     return true;
+  }
+
+  async function rejectOverdueRegistration(playerId, playerUid) {
+    const gameId = $("#game-form").dataset.gameId;
+    const game = state.games.find((entry) => entry.id === gameId);
+    const player = state.players.find((entry) => entry.id === playerId);
+    const overdueCents = overdueBalanceCents(playerId);
+    if (!game || !player || overdueCents <= 0) {
+      throw new Error("This player has no overdue balance to reject this registration for.");
+    }
+    const confirmed = await showNotice(
+      `Reject ${player.name} from this game and remove them from its lineup? Their overdue balance is ${money(overdueCents / 100)}.`,
+      { confirm: true, title: "Reject registration", confirmLabel: "Reject player" }
+    );
+    if (!confirmed) return;
+    const nextState = Core.updateGame(state, gameId, {
+      date: game.date,
+      playerIds: game.playerIds.filter((id) => id !== playerId),
+      feeAmount: game.rateCents / 100,
+      teams: (game.teams || []).map((team) => ({
+        ...team,
+        playerIds: team.playerIds.filter((id) => id !== playerId),
+        positions: (team.positions || []).filter((entry) => entry.playerId !== playerId)
+      })),
+      isPublic: game.isPublic,
+      registeredPlayerIds: (game.registeredPlayerIds || []).filter((id) => id !== playerId)
+    });
+    const rejection = { playerUid, gameId };
+    if (!await saveState(nextState, rejection)) return;
+    state = nextState;
+    gameEditorRegistrations = gameEditorRegistrations.map((registration) =>
+      registration.uid === playerUid && registration.gameId === gameId
+        ? { ...registration, status: "rejected", rejectionReason: "Overdue balance" }
+        : registration);
+    render();
+    const updatedGame = state.games.find((entry) => entry.id === gameId);
+    if (updatedGame && $("#game-dialog").open) {
+      $("#game-dialog").close();
+      openGameDialog(updatedGame);
+    }
   }
 
   async function addRegisteredPlayerToTeam(playerId, teamIndex) {
@@ -2943,21 +3054,51 @@
     if (!button) return;
     try {
       const register = button.dataset.playerRegistration === "add";
-      if (isAdminPreview) {
-        const game = access.games.find((entry) => entry.id === button.dataset.playerGameId);
-        if (register && !game) throw new Error("This game is not available in the preview.");
-        const registrations = access.registrations || [];
-        access.registrations = register
-          ? [...registrations, game]
-          : registrations.filter((entry) => entry.id !== button.dataset.playerGameId);
-        renderPlayerGames();
-      } else {
-        await firebaseStore.setRegistration(currentUser, button.dataset.playerGameId, register);
+      if (register) {
+        const game = (access.games || []).find((entry) => entry.id === button.dataset.playerGameId);
+        if (!game) throw new Error("This game is not available for registration.");
+        openRegistrationDialog(game);
+        return;
       }
-      $("#player-status").textContent = register ? "You are registered for this game." : "You are no longer registered for this game.";
+      if (isAdminPreview) {
+        access.registrations = (access.registrations || [])
+          .filter((entry) => entry.id !== button.dataset.playerGameId);
+      } else {
+        await firebaseStore.setRegistration(currentUser, button.dataset.playerGameId, false);
+        access.registrations = (access.registrations || [])
+          .filter((entry) => entry.id !== button.dataset.playerGameId);
+      }
+      renderPlayerGames();
+      $("#player-status").textContent = "You are no longer registered for this game.";
     } catch (error) {
       console.error("Could not update game registration.", error);
       $("#player-status").textContent = `Could not update registration. ${friendlyAuthError(error)}`;
+    }
+  });
+  $("#registration-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const game = (access?.games || []).find((entry) => entry.id === pendingRegistrationGameId);
+    if (!game) {
+      showError("#registration-error", "This game is no longer available for registration.");
+      return;
+    }
+    const paymentPlan = new FormData(event.currentTarget).get("paymentPlan");
+    try {
+      if (!isAdminPreview) {
+        await firebaseStore.setRegistration(currentUser, game.id, true, paymentPlan);
+      }
+      access.registrations = [
+        ...(access.registrations || []),
+        { ...game, paymentPlan, registrationStatus: "registered", rejectionReason: "" }
+      ];
+      $("#registration-dialog").close();
+      renderPlayerGames();
+      $("#player-status").textContent = paymentPlan === "at-game"
+        ? "You are registered. Pay your organizer at the game."
+        : "You are registered. Your game fee is due by the game date.";
+    } catch (error) {
+      console.error("Could not complete game registration.", error);
+      showError("#registration-error", `Could not complete registration. ${friendlyAuthError(error)}`);
     }
   });
   $("#player-registered-games").addEventListener("click", async (event) => {
@@ -3450,6 +3591,17 @@
     addRegisteredPlayerToTeam(playerId, Number(team.dataset.dropTeam));
   });
   $("#game-registration-summary").addEventListener("click", (event) => {
+    const rejectButton = event.target.closest("[data-reject-overdue-registration]");
+    if (rejectButton) {
+      rejectOverdueRegistration(
+        rejectButton.dataset.rejectOverdueRegistration,
+        rejectButton.dataset.registrationUid
+      ).catch((error) => {
+        console.error("Could not reject overdue player registration.", error);
+        showError("#game-error", `Could not reject this registration. ${friendlyAuthError(error)}`);
+      });
+      return;
+    }
     if (event.target.closest("[data-register-game-player]")) {
       gameEditorAddPlayerTeam = null;
       gameEditorRegisterPlayer = true;

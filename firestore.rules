@@ -42,6 +42,18 @@ service cloud.firestore {
       return /databases/$(database)/documents/groups/$(ownerUid)/invitations/$(inviteId);
     }
 
+    function validRegistration(data, gameId) {
+      return data.keys().hasOnly([
+          'gameId', 'schedule', 'registeredAt', 'paymentPlan', 'status',
+          'rejectedAt', 'rejectionReason'
+        ]) &&
+        data.keys().hasAll(['gameId', 'schedule', 'registeredAt']) &&
+        data.gameId == gameId &&
+        data.schedule is map &&
+        (!data.keys().hasAny(['paymentPlan']) || data.paymentPlan in ['at-game', 'pay-later']) &&
+        (!data.keys().hasAny(['status']) || data.status in ['registered', 'rejected']);
+    }
+
     match /users/{userId}/tracker/{documentId} {
       allow read: if documentId == "current" && signedIn() &&
         (request.auth.uid == userId || groupAdmin(userId) || platformAdmin());
@@ -191,8 +203,10 @@ service cloud.firestore {
       allow get, list: if groupAdmin(ownerUid) ||
         (signedIn() && request.auth.uid == playerUid && groupPlayer(ownerUid));
       allow create: if signedIn() &&
-        request.resource.data.keys().hasOnly(['gameId', 'schedule', 'registeredAt']) &&
-        request.resource.data.gameId == gameId &&
+        validRegistration(request.resource.data, gameId) &&
+        (!request.resource.data.keys().hasAny(['status']) ||
+          request.resource.data.status == 'registered') &&
+        !request.resource.data.keys().hasAny(['rejectedAt', 'rejectionReason']) &&
         (
           (groupAdmin(ownerUid) &&
             request.resource.data.schedule ==
@@ -216,10 +230,23 @@ service cloud.firestore {
                   .data.invitationId)).data.playerView.publicGameDetails[gameId])
         );
       allow update: if groupAdmin(ownerUid) &&
-        request.resource.data.keys().hasOnly(['gameId', 'schedule', 'registeredAt']) &&
-        request.resource.data.gameId == gameId;
+        validRegistration(request.resource.data, gameId) &&
+        (
+          (request.resource.data.keys().hasAll(['status', 'rejectedAt', 'rejectionReason']) &&
+            request.resource.data.status == 'rejected' &&
+            request.resource.data.rejectionReason == 'Overdue balance' &&
+            request.resource.data.rejectedAt is timestamp &&
+            request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'rejectedAt', 'rejectionReason'])) ||
+          (request.resource.data.keys().hasAny(['status']) ==
+              resource.data.keys().hasAny(['status']) &&
+            (!request.resource.data.keys().hasAny(['status']) ||
+              request.resource.data.status == resource.data.status) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['schedule']))
+        );
       allow delete: if groupAdmin(ownerUid) ||
-        (signedIn() && request.auth.uid == playerUid && groupPlayer(ownerUid));
+        (signedIn() && request.auth.uid == playerUid && groupPlayer(ownerUid) &&
+          (!resource.data.keys().hasAny(['status']) || resource.data.status != 'rejected'));
     }
 
     match /{path=**}/metadata/{documentId} {

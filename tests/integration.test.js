@@ -362,6 +362,7 @@ test("player invitations expose only a player's finances and public games, with 
   const schedule = [{
     id: "public-game",
     date: upcoming,
+    feeCents: 500,
     teams: [{ name: "Open court" }]
   }];
   const invitationId = "player-invite";
@@ -429,10 +430,23 @@ test("player invitations expose only a player's finances and public games, with 
   assert.equal(playerData.access.balanceCents, 1200);
   assert.deepEqual(playerData.access.games.map((game) => game.id), ["public-game"]);
   await assert.rejects(store.setRegistration(playerUser, "hidden-game", true), /not currently open/);
-  await store.setRegistration(playerUser, "public-game", true);
+  await store.setRegistration(playerUser, "public-game", true, "at-game");
   playerData = await store.load(playerUser);
-  assert.deepEqual(playerData.access.registrations, schedule);
-  assert.deepEqual((await store.listRegistrations(owner, "public-game")).map((entry) => entry.uid), [playerUser.uid]);
+  assert.deepEqual(playerData.access.registrations, [{
+    ...schedule[0],
+    paymentPlan: "at-game",
+    registrationStatus: "registered",
+    rejectionReason: ""
+  }]);
+  assert.deepEqual((await store.listRegistrations(owner, "public-game")).map((entry) =>
+    [entry.uid, entry.paymentPlan, entry.status]), [[playerUser.uid, "at-game", "registered"]]);
+  await store.setRegistration(playerUser, "public-game", false);
+  await store.setRegistration(playerUser, "public-game", true, "at-game");
+  await store.save(owner, state, { playerUid: playerUser.uid, gameId: "public-game" });
+  playerData = await store.load(playerUser);
+  assert.equal(playerData.access.registrations[0].registrationStatus, "rejected");
+  assert.equal(playerData.access.registrations[0].rejectionReason, "Overdue balance");
+  assert.equal((await store.listRegistrations(owner, "public-game"))[0].status, "rejected");
   const rescheduled = "2099-12-11";
   state = Core.updateGame(state, "public-game", {
     date: rescheduled,
@@ -445,9 +459,6 @@ test("player invitations expose only a player's finances and public games, with 
   playerData = await store.load(playerUser);
   assert.deepEqual(playerData.access.games, []);
   assert.equal(playerData.access.registrations[0].date, rescheduled);
-  await store.setRegistration(playerUser, "public-game", false);
-  playerData = await store.load(playerUser);
-  assert.deepEqual(playerData.access.registrations, []);
 });
 
 test("manual game assignments and player registrations stay linked", async () => {
@@ -469,6 +480,7 @@ test("manual game assignments and player registrations stay linked", async () =>
   const schedule = {
     id: "game-1",
     date: upcoming,
+    feeCents: 500,
     teams: [{ name: "Open court" }]
   };
   await store.createInvitation(owner, {
@@ -512,7 +524,12 @@ test("manual game assignments and player registrations stay linked", async () =>
     isPublic: true
   });
   await store.save(owner, state);
-  assert.deepEqual((await store.load(playerUser)).access.registrations, [schedule]);
+  assert.deepEqual((await store.load(playerUser)).access.registrations, [{
+    ...schedule,
+    paymentPlan: "pay-later",
+    registrationStatus: "registered",
+    rejectionReason: ""
+  }]);
 
   state = Core.updateGame(state, "game-1", {
     date: upcoming,
@@ -523,7 +540,24 @@ test("manual game assignments and player registrations stay linked", async () =>
     isPublic: true
   });
   await store.save(owner, state);
-  assert.deepEqual((await store.load(playerUser)).access.registrations, [schedule]);
+  assert.deepEqual((await store.load(playerUser)).access.registrations, [{
+    ...schedule,
+    paymentPlan: "pay-later",
+    registrationStatus: "registered",
+    rejectionReason: ""
+  }]);
+
+  const rejectedState = Core.updateGame(state, "game-1", {
+    date: upcoming,
+    playerIds: [],
+    registeredPlayerIds: [],
+    feeAmount: "",
+    teams: [{ name: "Open court", playerIds: [] }],
+    isPublic: true
+  });
+  await store.save(owner, rejectedState, { playerUid: playerUser.uid, gameId: "game-1" });
+  assert.deepEqual((await store.load(owner)).state.games[0].playerIds, []);
+  assert.equal((await store.load(playerUser)).access.registrations[0].registrationStatus, "rejected");
 });
 
 test("co-admins may invite and remove players but cannot manage co-admin roles", async () => {
